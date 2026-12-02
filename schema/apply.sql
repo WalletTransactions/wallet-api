@@ -57,6 +57,8 @@
 \ir table/account_debt.sql
 \ir table/operation.sql
 \ir table/operation_link.sql
+\ir table/operation_template.sql
+\ir table/operation_template_step.sql
 
 -- Представления. Порядок внутри тоже вынужденный: тело вьюхи разбирается при
 -- CREATE VIEW, поэтому каждая обязана идти после всех, на которые ссылается —

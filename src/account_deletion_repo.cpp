@@ -45,7 +45,8 @@ DeleteStatus delete_own_account(db::Database& db, const std::string& user_id) {
             "currency_pair_base_currency_uuid_fkey, currency_pair_quote_currency_uuid_fkey, "
             "account_icon_uuid_fkey, currency_icon_uuid_fkey, "
             "fk_operation_acc_fr, fk_operation_acc_to, "
-            "fk_counterparty_icon, fk_account_debt_counterparty DEFERRED");
+            "fk_counterparty_icon, fk_account_debt_counterparty, "
+            "fk_op_tpl_step_acc_fr, fk_op_tpl_step_acc_to DEFERRED");
 
     for (const auto& ledger_id : owned_ledger_ids) {
         // ON DELETE CASCADE (wallet-api/schema/table/*.sql) снимает разом

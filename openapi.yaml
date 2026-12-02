@@ -190,11 +190,21 @@ paths:
         `currency`, `currency_pair`, `currency_pair_rate`,
         `currency_conversion`, `account`, `account_operating`,
         `account_asset`, `counterparty`, `account_debt`, `operation`,
-        `operation_link` — независимо от порядка ключей в теле. Удаление
+        `operation_link`, `operation_template`, `operation_template_step` —
+        независимо от порядка ключей в теле. Удаление
         контрагента, у которого после батча остался живой `account_debt`, —
         `409 counterparty_in_use`; проверка в конце транзакции, поэтому «снять
         долг (или удалить кошелёк) и удалить контрагента» одним батчем
         проходит.
+
+        Шаблоны операций (change sync-operation-templates):
+        `operation_template` — заголовок и параметры расписания,
+        `operation_template_step` — шаг «откуда → куда». Включённость
+        расписания и дата последнего повтора на сервере не хранятся.
+        Живой шаг, у которого после батча удалён шаблон, удаляется сервером
+        в том же батче с его `seq`; мягкое удаление счёта шаг не трогает.
+        Ссылка шага на неизвестные шаблон или счёт — `409 missing_reference`
+        (ключи составные — без `table`/`uuid`, только `detail`).
 
         Маршруты пересчёта валют (change currency-conversion-routes):
         `currency_conversion` — ШАГ маршрута `from → to` леджера (`num` 1…3,
@@ -1777,6 +1787,8 @@ components:
         account_debt: {type: array, items: {$ref: "#/components/schemas/AccountDebtPushRow"}}
         operation: {type: array, items: {$ref: "#/components/schemas/OperationPushRow"}}
         operation_link: {type: array, items: {$ref: "#/components/schemas/OperationLinkPushRow"}}
+        operation_template: {type: array, items: {$ref: "#/components/schemas/OperationTemplatePushRow"}}
+        operation_template_step: {type: array, items: {$ref: "#/components/schemas/OperationTemplateStepPushRow"}}
         currency: {type: array, items: {$ref: "#/components/schemas/CurrencyPushRow"}}
         currency_pair: {type: array, items: {$ref: "#/components/schemas/CurrencyPairPushRow"}}
         currency_pair_rate: {type: array, items: {$ref: "#/components/schemas/CurrencyPairRatePushRow"}}
@@ -1874,6 +1886,66 @@ components:
             amount: {type: string, description: "numeric(20,8) КАК СТРОКА — не число, иначе теряется точность"}
             comment: {type: string}
           required: [date, acc_fr_uuid, acc_to_uuid, amount, comment]
+
+    OperationTemplatePushRow:
+      allOf:
+        - $ref: "#/components/schemas/SyncPushRowBase"
+        - type: object
+          description: |
+            Шаблон операций леджера (wallet-api/schema/table/operation_template.sql),
+            ручной или с расписанием повторов. `is_active` и `last_date` — состояние
+            устройства, сервер их не хранит: лишние поля игнорируются. Применяется
+            после `operation_link`, до `operation_template_step`.
+          properties:
+            name: {type: string}
+            comment: {type: string, description: "Пустая строка — без комментария"}
+            total_amount:
+              type: string
+              nullable: true
+              description: "Общая сумма по умолчанию, десятичная СТРОКА (не число); null — вводится при запуске. Необязательная колонка."
+            frequency:
+              type: integer
+              nullable: true
+              description: "0 — ежедневно, 1 — еженедельно, 2 — ежемесячно, 3 — ежегодно; null — без расписания. Другое значение — 400 invalid_row."
+            interval: {type: integer, minimum: 1, description: "Шаг повтора («каждые N недель»)"}
+            week_days: {type: integer, minimum: 0, maximum: 127, description: "Дни недели, битовая маска пн = 1 … вс = 64; 0 — день недели даты начала"}
+            start_date:
+              type: string
+              nullable: true
+              description: "С какой даты и времени повторять, локальное время БЕЗ часового пояса: `yyyy-MM-dd HH:mm` (допустимы `T` и секунды). Необязательная колонка."
+            end_date:
+              type: string
+              format: date
+              nullable: true
+              description: "До какой даты включительно, `yyyy-MM-dd`; null — без окончания. Необязательная колонка."
+          required: [name, comment, interval, week_days]
+
+    OperationTemplateStepPushRow:
+      allOf:
+        - $ref: "#/components/schemas/SyncPushRowBase"
+        - type: object
+          description: |
+            Шаг шаблона (wallet-api/schema/table/operation_template_step.sql).
+            Уникальности `num` среди шагов шаблона нет: два устройства могут
+            добавить шаг с одним номером, номера выравнивает клиент. Шаг
+            удалённого шаблона удаляется сервером вместе с ним. Ссылка на
+            неизвестные шаблон или счёт — 409 missing_reference.
+          properties:
+            template_uuid: {type: string, format: uuid}
+            num: {type: integer, minimum: 1}
+            acc_fr_uuid: {type: string, format: uuid}
+            acc_to_uuid: {type: string, format: uuid}
+            amount_mode: {type: integer, enum: [0, 1, 2], description: "0 — фикс, 1 — процент от общей суммы, 2 — остаток"}
+            amount_value:
+              type: string
+              nullable: true
+              description: "Число для фикса и процента, десятичная СТРОКА; у остатка null. Необязательная колонка."
+            comment: {type: string}
+            commission_of_num:
+              type: integer
+              nullable: true
+              description: "Номер основного шага, если этот — комиссия к нему (не равен num); null — не комиссия. Необязательная колонка."
+          required: [template_uuid, num, acc_fr_uuid, acc_to_uuid, amount_mode, comment]
 
     OperationLinkPushRow:
       allOf:
@@ -1980,6 +2052,8 @@ components:
         account_debt: {type: array, items: {$ref: "#/components/schemas/AccountDebtPullRow"}}
         operation: {type: array, items: {$ref: "#/components/schemas/OperationPullRow"}}
         operation_link: {type: array, items: {$ref: "#/components/schemas/OperationLinkPullRow"}}
+        operation_template: {type: array, items: {$ref: "#/components/schemas/OperationTemplatePullRow"}}
+        operation_template_step: {type: array, items: {$ref: "#/components/schemas/OperationTemplateStepPullRow"}}
         currency: {type: array, items: {$ref: "#/components/schemas/CurrencyPullRow"}}
         currency_pair: {type: array, items: {$ref: "#/components/schemas/CurrencyPairPullRow"}}
         currency_pair_rate: {type: array, items: {$ref: "#/components/schemas/CurrencyPairRatePullRow"}}
@@ -2074,6 +2148,38 @@ components:
             link_uuid: {type: string, format: uuid}
             type: {type: integer, minimum: 0, maximum: 1, description: "0 = нога валютного перевода, 1 = комиссия — явная роль связки вместо вывода по system_kind счёта-источника"}
           required: [main_uuid, link_uuid, type]
+
+    OperationTemplatePullRow:
+      allOf:
+        - $ref: "#/components/schemas/SyncPullRowBase"
+        - type: object
+          description: "Шаблон операций; поток ledger. is_active и last_date в строке нет — это состояние устройства."
+          properties:
+            name: {type: string}
+            comment: {type: string}
+            total_amount: {type: string, nullable: true, description: "Десятичная строка, см. AccountPushRow; null — не задана"}
+            frequency: {type: integer, nullable: true, description: "0..3; null — без расписания"}
+            interval: {type: integer}
+            week_days: {type: integer}
+            start_date: {type: string, nullable: true, description: "ISO-8601 без часового пояса, например 2026-12-01T09:00:00"}
+            end_date: {type: string, format: date, nullable: true}
+          required: [name, comment, total_amount, frequency, interval, week_days, start_date, end_date]
+
+    OperationTemplateStepPullRow:
+      allOf:
+        - $ref: "#/components/schemas/SyncPullRowBase"
+        - type: object
+          description: "Шаг шаблона; поток ledger. Номера шагов в шаблоне могут повторяться — их выравнивает клиент."
+          properties:
+            template_uuid: {type: string, format: uuid}
+            num: {type: integer}
+            acc_fr_uuid: {type: string, format: uuid}
+            acc_to_uuid: {type: string, format: uuid}
+            amount_mode: {type: integer, enum: [0, 1, 2]}
+            amount_value: {type: string, nullable: true}
+            comment: {type: string}
+            commission_of_num: {type: integer, nullable: true}
+          required: [template_uuid, num, acc_fr_uuid, acc_to_uuid, amount_mode, amount_value, comment, commission_of_num]
 
     CurrencyPullRow:
       allOf:
