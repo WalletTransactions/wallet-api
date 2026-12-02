@@ -477,3 +477,45 @@ counterparty_in_use`, батч откатывается; проверка идё
 комиссия доедут отдельно от первой, второе устройство увидит половину операции и
 баланс кошелька разойдётся. Сама группа при удалении не снимается — это задача
 приложения, как и в клиенте (см. [`android-wallet/docs/TODO_transfers.md`](https://github.com/WalletTransactions/android-wallet/blob/main/docs/TODO_transfers.md)).
+
+## `operation_template`
+
+Шаблон операций леджера (change `sync-operation-templates`, миграция 000047):
+заголовок и параметры расписания повторов. Шаблон без расписания (`frequency
+IS NULL`) запускается только вручную. Общий для всех устройств и участников
+леджера. **Включённость расписания (`is_active`) и дата последнего повтора
+(`last_date`) на сервере не хранятся** — это состояние конкретного устройства.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `name` | text NOT NULL | Название; уникальности нет |
+| `comment` | text NOT NULL DEFAULT `''` | Комментарий |
+| `total_amount` | numeric(20,8) NULL | Общая сумма по умолчанию; в протоколе строкой |
+| `frequency` | smallint NULL, `CHECK 0..3` | 0 — ежедневно, 1 — еженедельно, 2 — ежемесячно, 3 — ежегодно; `NULL` — без расписания |
+| `interval` | integer NOT NULL DEFAULT 1, `CHECK >= 1` | Шаг повтора («каждые N недель») |
+| `week_days` | smallint NOT NULL DEFAULT 0, `CHECK 0..127` | Маска дней недели: пн = 1 … вс = 64 |
+| `start_date` | timestamp NULL | Начало, локальное время без пояса (как `operation.date`) |
+| `end_date` | date NULL | Конец включительно |
+
+В push `total_amount`, `frequency`, `start_date`, `end_date` допускают `null`;
+`interval` и `week_days` обязательны. Лишние поля (`is_active`, `last_date`)
+игнорируются. Мягкое удаление шаблона гасит его шаги в том же батче
+(`sync_repo::cascade_rules()`).
+
+## `operation_template_step`
+
+Шаг шаблона — одна проводка «откуда → куда» со своим режимом суммы.
+
+| Поле | Тип | Описание |
+| --- | --- | --- |
+| `template_uuid` | uuid NOT NULL → `operation_template` | Шаблон шага (`ON DELETE CASCADE`) |
+| `num` | integer NOT NULL, `CHECK >= 1` | Порядок шага. **Уникальности нет**: два устройства могут добавить шаг с одним номером, номера выравнивает клиент |
+| `acc_fr_uuid`, `acc_to_uuid` | uuid NOT NULL → `account` | Счета «откуда» и «куда» (`DEFERRABLE INITIALLY IMMEDIATE`); неизвестный — `409 missing_reference` |
+| `amount_mode` | smallint NOT NULL, `CHECK 0..2` | 0 — фикс, 1 — процент, 2 — остаток |
+| `amount_value` | numeric(20,8) NULL | Для фикса и процента; в протоколе строкой |
+| `comment` | text NOT NULL DEFAULT `''` | Комментарий шага |
+| `commission_of_num` | integer NULL | Номер основного шага, если этот — комиссия; не равен `num` |
+
+Мягкое удаление **счёта** шаг и шаблон не трогает: клиент показывает такой
+шаблон недоступным. Tombstone счёта при этом не вычищается, пока на него
+ссылается шаг (`sync_repo::sync_table_refs()`).

@@ -152,7 +152,11 @@ success-странице после логина; см. его README. Полн�
 `icon`), накатан миграцией `wallet-api/migrations/000002_ledger_sync.up.sql`
 (`account_asset` — `000033_capital_assets`, признак капитального актива у
 кошелька; `counterparty` и `account_debt` — `000036_debts`, контрагент и
-признак долгового кошелька).
+признак долгового кошелька; `operation_template` и `operation_template_step` —
+`000047_operation_templates`, шаблоны операций и их шаги: общие для устройств
+леджера, включённость расписания и дата последнего повтора на сервере не
+хранятся; удаление шаблона гасит его шаги, мягкое удаление счёта шаг не
+трогает, уникальности номера шага нет).
 
 **Только для мобильного входа.** Оба эндпоинта требуют, чтобы токен нёс
 claim `device_id` (см. README google-auth, "Детали устройства") — у токена
@@ -221,7 +225,8 @@ claim `device_id` (см. README google-auth, "Детали устройства"
   `sync_repo::apply_order()`: `icon`, `currency`, `currency_pair`,
   `currency_pair_rate`, `currency_conversion`, `account`,
   `account_operating`, `account_asset`, `counterparty`, `account_debt`,
-  `operation`, `operation_link` — каждая после тех, на которые ссылается
+  `operation`, `operation_link`, `operation_template`,
+  `operation_template_step` — каждая после тех, на которые ссылается
   (тот же порядок, что `TABLE_ORDER` Android `SyncEngine` и тестовая копия
   в wallet-report).
 - Значение вне закрытого набора (`account.system_kind` вне 0–3,

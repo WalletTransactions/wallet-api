@@ -30,6 +30,24 @@ const std::vector<TableSpec>& push_tables() {
         {"operation", Scope::LedgerOnly,
          {"date", "acc_fr_uuid", "acc_to_uuid", "amount", "comment"}, {"amount"}},
         {"operation_link", Scope::LedgerOnly, {"main_uuid", "link_uuid", "type"}},
+        // Шаблон операций (change sync-operation-templates, миграция 000047).
+        // is_active и last_date — состояние устройства, колонок для них нет.
+        // total_amount/frequency/start_date/end_date допускают NULL
+        // (optional_columns): клиент шлёт их всегда, null — «нет значения».
+        {"operation_template", Scope::LedgerOnly,
+         {"name", "comment", "total_amount", "frequency", "interval", "week_days", "start_date", "end_date"},
+         {"total_amount"}, {}, {}, {}, "",
+         {"total_amount", "frequency", "start_date", "end_date"},
+         {{"total_amount", OptionalKind::Decimal},
+          {"frequency", OptionalKind::Integer},
+          {"start_date", OptionalKind::Timestamp},
+          {"end_date", OptionalKind::Date}}},
+        {"operation_template_step", Scope::LedgerOnly,
+         {"template_uuid", "num", "acc_fr_uuid", "acc_to_uuid", "amount_mode", "amount_value", "comment",
+          "commission_of_num"},
+         {"amount_value"}, {}, {}, {}, "",
+         {"amount_value", "commission_of_num"},
+         {{"amount_value", OptionalKind::Decimal}, {"commission_of_num", OptionalKind::Integer}}},
         // show_in_equivalent — необязательная (TableSpec::optional_columns):
         // телефоны до currency-ui-tweaks её не шлют и не должны получать 400.
         {"currency", Scope::ReferenceOrLedger,
@@ -93,7 +111,7 @@ const TableSpec* find_spec(const std::vector<TableSpec>& tables, const std::stri
 constexpr const char* kApplyOrder[] = {
     "icon", "currency", "currency_pair", "currency_pair_rate", "currency_conversion",
     "account", "account_operating", "account_asset", "counterparty", "account_debt",
-    "operation", "operation_link",
+    "operation", "operation_link", "operation_template", "operation_template_step",
 };
 
 // JSON -> текстовый параметр SQL. Суммы/курсы приходят СТРОКАМИ уже на
@@ -139,12 +157,59 @@ bool is_iso_date(const std::string& s) {
     return day <= max_day;
 }
 
+// Десятичная запись числа строкой ("1500.00", "50"): без экспоненты и пробелов.
+bool is_decimal_string(const std::string& s) {
+    static const std::regex kDecimal("^-?[0-9]+(\\.[0-9]+)?$");
+    return std::regex_match(s, kDecimal);
+}
+
+// Локальные дата и время без пояса: "yyyy-MM-dd HH:mm[:ss]" (разделитель —
+// пробел или 'T'), как operation.date. Проверяется здесь, а не CAST'ом, чтобы
+// неверное значение дало 400 invalid_row с именем поля, а не 500 от Postgres.
+bool is_local_timestamp(const std::string& s) {
+    static const std::regex kTime("^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$");
+    return std::regex_match(s, kTime) && is_iso_date(s.substr(0, 10));
+}
+
+// Целое поле строки в диапазоне [lo, hi]; нет поля, не целое или вне диапазона
+// — InvalidRow с именем поля.
+long long require_int_in(const json& row, const char* col, long long lo, long long hi) {
+    auto it = row.find(col);
+    if (it == row.end() || !it->is_number_integer()) {
+        throw InvalidRow{std::string(col) + ": ожидается целое число"};
+    }
+    long long v = it->get<long long>();
+    if (v < lo || v > hi) {
+        throw InvalidRow{std::string(col) + ": значение вне допустимого набора"};
+    }
+    return v;
+}
+
 // Построчные проверки, которые нужны ДО SQL, чтобы 400 invalid_row называл
 // поле, а не ограничение базы (23514 тоже даёт 400, но с именем CHECK).
-// Сейчас — только шаг маршрута пересчёта: num целое 1…3, булев is_reverse,
-// from и to различны. Остальные колонки проверяет сама база (FK → 409
-// missing_reference).
+// Шаг маршрута пересчёта: num целое 1…3, булев is_reverse, from и to различны.
+// Шаблон операций: frequency 0…3, interval ≥ 1, week_days 0…127. Шаг шаблона:
+// num ≥ 1, amount_mode 0…2, commission_of_num ≥ 1 и не равен num. Остальные
+// колонки проверяет сама база (FK → 409 missing_reference).
 void validate_row(const TableSpec& spec, const json& row) {
+    constexpr long long kMax = 2147483647LL;
+    if (spec.name == "operation_template") {
+        auto frequency = row.find("frequency");
+        if (frequency != row.end() && !frequency->is_null()) require_int_in(row, "frequency", 0, 3);
+        require_int_in(row, "interval", 1, kMax);
+        require_int_in(row, "week_days", 0, 127);
+        return;
+    }
+    if (spec.name == "operation_template_step") {
+        long long num = require_int_in(row, "num", 1, kMax);
+        require_int_in(row, "amount_mode", 0, 2);
+        auto commission = row.find("commission_of_num");
+        if (commission != row.end() && !commission->is_null()) {
+            long long of = require_int_in(row, "commission_of_num", 1, kMax);
+            if (of == num) throw InvalidRow{"commission_of_num: не может совпадать с num"};
+        }
+        return;
+    }
     if (spec.name != "currency_conversion") return;
 
     auto num = row.find("num");
@@ -243,6 +308,27 @@ UpsertSql build_upsert(const TableSpec& spec, const std::string& ledger_id, cons
                     throw InvalidRow{col + ": ожидается uuid или null"};
                 }
                 nullable_cast = "uuid";
+                is_null = it->is_null();
+                break;
+            case OptionalKind::Decimal:
+                if (!it->is_null() && !(it->is_string() && is_decimal_string(it->get<std::string>()))) {
+                    throw InvalidRow{col + ": ожидается десятичная строка или null"};
+                }
+                nullable_cast = "numeric";
+                is_null = it->is_null();
+                break;
+            case OptionalKind::Integer:
+                if (!it->is_null() && !it->is_number_integer()) {
+                    throw InvalidRow{col + ": ожидается целое число или null"};
+                }
+                nullable_cast = "integer";
+                is_null = it->is_null();
+                break;
+            case OptionalKind::Timestamp:
+                if (!it->is_null() && !(it->is_string() && is_local_timestamp(it->get<std::string>()))) {
+                    throw InvalidRow{col + ": ожидается дата и время yyyy-MM-dd HH:mm или null"};
+                }
+                nullable_cast = "timestamp";
                 is_null = it->is_null();
                 break;
             }
@@ -479,6 +565,9 @@ const std::vector<CascadeRule>& cascade_rules() {
         {"operation_link", {{"operation", "main_uuid"}, {"operation", "link_uuid"}}},
         {"account_asset", {{"account_operating", "uuid"}, {"account", "uuid"}}},
         {"account_debt", {{"account_operating", "uuid"}, {"account", "uuid"}}},
+        // sync-operation-templates, design D6: удаление шаблона гасит его шаги
+        // (мягкое удаление счёта шаг не трогает — шаблон показывается серым).
+        {"operation_template_step", {{"operation_template", "template_uuid"}}},
     };
     return rules;
 }
@@ -1018,6 +1107,9 @@ const std::vector<TableRef>& sync_table_refs() {
         {"operation", {"ledger_id", "acc_to_uuid"}, "account", {"ledger_id", "uuid"}},
         {"operation_link", {"ledger_id", "main_uuid"}, "operation", {"ledger_id", "uuid"}},
         {"operation_link", {"ledger_id", "link_uuid"}, "operation", {"ledger_id", "uuid"}},
+        {"operation_template_step", {"ledger_id", "template_uuid"}, "operation_template", {"ledger_id", "uuid"}},
+        {"operation_template_step", {"ledger_id", "acc_fr_uuid"}, "account", {"ledger_id", "uuid"}},
+        {"operation_template_step", {"ledger_id", "acc_to_uuid"}, "account", {"ledger_id", "uuid"}},
         {"currency", {"icon_uuid"}, "icon", {"uuid"}},
         {"currency_pair", {"base_currency_uuid"}, "currency", {"uuid"}},
         {"currency_pair", {"quote_currency_uuid"}, "currency", {"uuid"}},
@@ -1031,6 +1123,7 @@ const std::vector<TableRef>& sync_table_refs() {
 
 const std::vector<std::string>& purge_order() {
     static const std::vector<std::string> order = {
+        "operation_template_step", "operation_template",
         "operation_link",      "operation",          "account_asset", "account_debt", "counterparty",
         "account_operating",   "account",            "currency_conversion",
         "currency_pair_rate",  "currency_pair",      "currency",      "icon",

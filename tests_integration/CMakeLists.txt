@@ -79,6 +79,7 @@ add_executable(wallet_api_integration_tests
     test_currency_routes_sync.cpp
     test_currency_routes_api.cpp
     test_db_reconnect.cpp
+    test_operation_templates_sync.cpp
     test_icon_upload.cpp
     test_user_settings.cpp
 

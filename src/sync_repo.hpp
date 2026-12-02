@@ -25,6 +25,10 @@
 // контрагент и признак долгового кошелька; целостность между ними держит
 // push_batch: удаление контрагента с живым долгом — 409 counterparty_in_use,
 // удаление кошелька гасит его account_debt (cascade_rules()).
+// operation_template и operation_template_step (change sync-operation-templates)
+// — после operation_link: шаблон и его шаги; удаление шаблона гасит шаги
+// (cascade_rules()), включённость расписания и дата последнего повтора на
+// сервере не хранятся.
 #pragma once
 
 #include <cstdint>
@@ -50,7 +54,11 @@ enum class Scope { LedgerOnly, ReferenceOrLedger };
 // (change debts: account_debt.due_date, counterparty.icon_uuid): JSON null —
 // SQL NULL, строка проверяется по формату ("yyyy-MM-dd" / uuid) ещё до SQL,
 // чтобы неверный тип давал 400 invalid_row с именем поля, а не 500 от Postgres.
-enum class OptionalKind { Boolean, Date, Uuid };
+// Decimal, Integer и Timestamp (change sync-operation-templates) — тоже
+// допускают NULL: Decimal — десятичная СТРОКА (число JSON-числом отвергается,
+// иначе вернулась бы погрешность двоичной дроби), Integer — целое JSON-число,
+// Timestamp — локальные дата и время без часового пояса.
+enum class OptionalKind { Boolean, Date, Uuid, Decimal, Integer, Timestamp };
 
 struct TableSpec {
     std::string name;

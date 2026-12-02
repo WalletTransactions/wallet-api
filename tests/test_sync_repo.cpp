@@ -149,14 +149,18 @@ TEST(only_amount_and_rate_tables_have_numeric_columns) {
     // Отрицательный вариант предыдущих двух тестов — на случай, если
     // numeric_columns однажды повесят не на ту таблицу по ошибке copy-paste.
     for (const auto& t : push_tables()) {
-        if (t.name == "operation" || t.name == "currency_pair_rate") continue;
+        if (t.name == "operation" || t.name == "currency_pair_rate" || t.name == "operation_template" ||
+            t.name == "operation_template_step") {
+            continue;
+        }
         CHECK(t.numeric_columns.empty());
     }
 }
 
 TEST(ledger_data_tables_have_ledger_only_scope) {
     for (const char* name : {"account", "account_operating", "account_asset", "counterparty", "account_debt",
-                             "operation", "operation_link", "currency_conversion"}) {
+                             "operation", "operation_link", "currency_conversion", "operation_template",
+                             "operation_template_step"}) {
         const TableSpec* t = find(push_tables(), name);
         REQUIRE(t != nullptr);
         CHECK(t->scope == Scope::LedgerOnly);
@@ -220,7 +224,8 @@ TEST(apply_order_covers_push_tables_and_puts_parents_first) {
     CHECK_EQ(pos("operation"), pos("account_debt") + 1);
     const std::vector<std::string> expected = {
         "icon", "currency", "currency_pair", "currency_pair_rate", "currency_conversion", "account",
-        "account_operating", "account_asset", "counterparty", "account_debt", "operation", "operation_link"};
+        "account_operating", "account_asset", "counterparty", "account_debt", "operation", "operation_link",
+        "operation_template", "operation_template_step"};
     CHECK(order == expected);
 }
 
@@ -332,7 +337,7 @@ bool references(const std::string& child, const std::string& column, const std::
 } // namespace
 
 TEST(cascade_rules_follow_sync_table_refs) {
-    CHECK_EQ(sync_repo::cascade_rules().size(), 3u);
+    CHECK_EQ(sync_repo::cascade_rules().size(), 4u);
     for (const auto& rule : sync_repo::cascade_rules()) {
         CHECK(find(push_tables(), rule.child) != nullptr);
         for (const auto& p : rule.parents) {
@@ -492,6 +497,11 @@ TEST(only_known_columns_are_optional) {
             CHECK(t.optional_columns == std::vector<std::string>({"icon_uuid"}));
         } else if (t.name == "account_debt") {
             CHECK(t.optional_columns == std::vector<std::string>({"due_date"}));
+        } else if (t.name == "operation_template") {
+            CHECK(t.optional_columns ==
+                  std::vector<std::string>({"total_amount", "frequency", "start_date", "end_date"}));
+        } else if (t.name == "operation_template_step") {
+            CHECK(t.optional_columns == std::vector<std::string>({"amount_value", "commission_of_num"}));
         } else {
             CHECK(t.optional_columns.empty());
         }
@@ -858,4 +868,178 @@ TEST(purge_statements_reference_stream_only_shared_tables) {
     auto icon = std::find_if(stmts.begin(), stmts.end(), [](const auto& s) { return s.table == "icon"; });
     REQUIRE(icon != stmts.end());
     CHECK(icon->sql.find("FROM account c") != std::string::npos);
+}
+
+// --- Шаблоны операций (change sync-operation-templates) ---
+
+namespace {
+
+nlohmann::json template_row() {
+    return nlohmann::json{{"uuid", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}, {"name", "Аренда"},   {"comment", ""},
+                          {"total_amount", "50000.00"},                     {"frequency", 2},      {"interval", 1},
+                          {"week_days", 0},                                 {"start_date", "2026-12-01 09:00"},
+                          {"end_date", nullptr}};
+}
+
+nlohmann::json template_step_row() {
+    return nlohmann::json{{"uuid", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"},
+                          {"template_uuid", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+                          {"num", 1},
+                          {"acc_fr_uuid", "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+                          {"acc_to_uuid", "dddddddd-dddd-dddd-dddd-dddddddddddd"},
+                          {"amount_mode", 2},
+                          {"amount_value", nullptr},
+                          {"comment", ""},
+                          {"commission_of_num", nullptr}};
+}
+
+} // namespace
+
+TEST(operation_template_columns_have_no_device_local_state) {
+    // design D2: is_active и last_date — состояние устройства, на сервере их нет.
+    const TableSpec* t = find(push_tables(), "operation_template");
+    REQUIRE(t != nullptr);
+    CHECK(t->columns == std::vector<std::string>({"name", "comment", "total_amount", "frequency", "interval",
+                                                  "week_days", "start_date", "end_date"}));
+    CHECK(t->numeric_columns == std::vector<std::string>({"total_amount"}));
+    CHECK(sync_repo::optional_kind(*t, "total_amount") == sync_repo::OptionalKind::Decimal);
+    CHECK(sync_repo::optional_kind(*t, "frequency") == sync_repo::OptionalKind::Integer);
+    CHECK(sync_repo::optional_kind(*t, "start_date") == sync_repo::OptionalKind::Timestamp);
+    CHECK(sync_repo::optional_kind(*t, "end_date") == sync_repo::OptionalKind::Date);
+    for (const char* local : {"is_active", "last_date"}) {
+        CHECK(std::find(t->columns.begin(), t->columns.end(), local) == t->columns.end());
+    }
+}
+
+TEST(build_upsert_template_ignores_device_local_fields) {
+    const TableSpec* t = find(push_tables(), "operation_template");
+    REQUIRE(t != nullptr);
+    auto row = template_row();
+    row["is_active"] = true;
+    row["last_date"] = "2026-12-01 09:00";
+    auto q = sync_repo::build_upsert(*t, "ledger", "device", 7, row);
+    CHECK(!has(q.insert_sql, "is_active"));
+    CHECK(!has(q.insert_sql, "last_date"));
+    CHECK(!has(q.update_set, "is_active"));
+}
+
+TEST(build_upsert_template_nullable_columns_go_through_nullif) {
+    const TableSpec* t = find(push_tables(), "operation_template");
+    REQUIRE(t != nullptr);
+    auto row = template_row();
+    row["frequency"] = nullptr; // шаблон без расписания
+    row["start_date"] = nullptr;
+    row["total_amount"] = nullptr;
+    auto q = sync_repo::build_upsert(*t, "ledger", "device", 7, row);
+    CHECK(has(q.insert_sql, "::numeric"));
+    CHECK(has(q.insert_sql, "::integer"));
+    CHECK(has(q.insert_sql, "::timestamp"));
+    CHECK(has(q.insert_sql, "::date"));
+    CHECK_EQ(invalid_row_detail(*t, row), std::string(""));
+}
+
+TEST(build_upsert_template_rejects_bad_values_naming_field) {
+    const TableSpec* t = find(push_tables(), "operation_template");
+    REQUIRE(t != nullptr);
+    auto expect_bad = [&](const char* field, const nlohmann::json& value) {
+        auto row = template_row();
+        row[field] = value;
+        CHECK(has(invalid_row_detail(*t, row), field));
+    };
+    expect_bad("frequency", 4);
+    expect_bad("frequency", -1);
+    expect_bad("frequency", "1");
+    expect_bad("interval", 0);
+    expect_bad("week_days", 128);
+    expect_bad("week_days", -1);
+    expect_bad("total_amount", 50000.5); // число вместо десятичной строки
+    expect_bad("total_amount", "1e3");
+    expect_bad("start_date", "2026-12-01");
+    expect_bad("start_date", "2026-13-01 09:00");
+    expect_bad("start_date", "2026-12-01 25:00");
+    expect_bad("end_date", "завтра");
+}
+
+TEST(build_upsert_template_accepts_valid_variants) {
+    const TableSpec* t = find(push_tables(), "operation_template");
+    REQUIRE(t != nullptr);
+    for (const char* start : {"2026-12-01 09:00", "2026-12-01T09:00", "2026-12-01 09:00:30"}) {
+        auto row = template_row();
+        row["start_date"] = start;
+        CHECK_EQ(invalid_row_detail(*t, row), std::string(""));
+    }
+    auto weekly = template_row();
+    weekly["frequency"] = 1;
+    weekly["interval"] = 2;
+    weekly["week_days"] = 5;
+    weekly["end_date"] = "2027-01-31";
+    CHECK_EQ(invalid_row_detail(*t, weekly), std::string(""));
+}
+
+TEST(build_upsert_template_step_validates_ranges) {
+    const TableSpec* t = find(push_tables(), "operation_template_step");
+    REQUIRE(t != nullptr);
+    CHECK_EQ(invalid_row_detail(*t, template_step_row()), std::string(""));
+    auto expect_bad = [&](const char* field, const nlohmann::json& value) {
+        auto row = template_step_row();
+        row[field] = value;
+        CHECK(has(invalid_row_detail(*t, row), field));
+    };
+    expect_bad("num", 0);
+    expect_bad("amount_mode", 3);
+    expect_bad("amount_mode", -1);
+    expect_bad("amount_value", 50); // число вместо десятичной строки
+    expect_bad("commission_of_num", 0);
+
+    auto self = template_step_row();
+    self["num"] = 2;
+    self["commission_of_num"] = 2;
+    CHECK(has(invalid_row_detail(*t, self), "commission_of_num"));
+
+    auto commission = template_step_row();
+    commission["num"] = 2;
+    commission["commission_of_num"] = 1;
+    commission["amount_mode"] = 0;
+    commission["amount_value"] = "50.00";
+    CHECK_EQ(invalid_row_detail(*t, commission), std::string(""));
+}
+
+TEST(build_upsert_template_step_allows_equal_nums_under_different_uuids) {
+    // design D7: сервер не держит уникальность num среди шагов шаблона.
+    const TableSpec* t = find(push_tables(), "operation_template_step");
+    REQUIRE(t != nullptr);
+    auto q = sync_repo::build_upsert(*t, "ledger", "device", 7, template_step_row());
+    CHECK(has(q.insert_sql, "ON CONFLICT (ledger_id, uuid)"));
+    CHECK(!has(q.insert_sql, "ON CONFLICT (ledger_id, template_uuid"));
+}
+
+TEST(cascade_inputs_for_template_steps_collect_deleted_templates_and_live_steps) {
+    nlohmann::json changes = {
+        {"operation_template", nlohmann::json::array({nlohmann::json{{"uuid", "t1"}, {"deleted", true}},
+                                                       nlohmann::json{{"uuid", "t2"}}})},
+        {"operation_template_step",
+         nlohmann::json::array({nlohmann::json{{"uuid", "s1"}}, nlohmann::json{{"uuid", "s2"}, {"deleted", true}}})},
+    };
+    auto in = sync_repo::cascade_inputs(changes, rule_for("operation_template_step"));
+    CHECK(in.deleted_parents == std::vector<std::string>{"t1"});
+    CHECK(in.live_children == std::vector<std::string>{"s1"});
+
+    std::string sql = sync_repo::build_cascade_sql(rule_for("operation_template_step"));
+    CHECK(sql_has(sql, "UPDATE operation_template_step c SET deleted_at = now()"));
+    CHECK(sql_has(sql, "c.template_uuid = ANY($4::uuid[])"));
+    CHECK(sql_has(sql, "FROM operation_template p"));
+    // Удаление счёта шаги не гасит (design D5).
+    CHECK(!sql_has(sql, "FROM account p"));
+}
+
+TEST(purge_keeps_account_tombstone_referenced_by_template_step) {
+    auto stmts = sync_repo::build_purge_statements(/*ledger_stream=*/true);
+    auto account = std::find_if(stmts.begin(), stmts.end(), [](const auto& s) { return s.table == "account"; });
+    REQUIRE(account != stmts.end());
+    CHECK(sql_has(account->sql, "FROM operation_template_step c"));
+    CHECK(sql_has(account->sql, "c.acc_fr_uuid = p.uuid"));
+    CHECK(sql_has(account->sql, "c.acc_to_uuid = p.uuid"));
+    auto tpl = std::find_if(stmts.begin(), stmts.end(), [](const auto& s) { return s.table == "operation_template"; });
+    REQUIRE(tpl != stmts.end());
+    CHECK(sql_has(tpl->sql, "FROM operation_template_step c"));
 }
