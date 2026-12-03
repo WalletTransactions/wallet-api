@@ -14,7 +14,7 @@
 `syncPush`). Синхронизируемые таблицы: `icon`, `currency`, `currency_pair`,
 `currency_pair_rate`, `currency_conversion`, `account`, `account_operating`,
 `account_asset`, `counterparty`, `account_debt`, `operation`,
-`operation_link`.
+`operation_link`, `operation_template`, `operation_template_step`.
 
 #### Scenario: Нет batch_id
 - **WHEN** тело push не содержит `batch_id`
@@ -34,6 +34,10 @@
 
 #### Scenario: Батч с контрагентами и долгами
 - **WHEN** `changes` содержит массивы `counterparty` и `account_debt`
+- **THEN** их строки применяются, а не пропускаются как неизвестные таблицы
+
+#### Scenario: Батч с шаблонами
+- **WHEN** `changes` содержит массивы `operation_template` и `operation_template_step`
 - **THEN** их строки применяются, а не пропускаются как неизвестные таблицы
 
 ### Requirement: Неизвестные таблицы
@@ -58,7 +62,8 @@
 Таблицы батча SHALL применяться в порядке `icon`, `currency`,
 `currency_pair`, `currency_pair_rate`, `currency_conversion`, `account`,
 `account_operating`, `account_asset`, `counterparty`, `account_debt`,
-`operation`, `operation_link`, независимо от порядка ключей в теле, чтобы
+`operation`, `operation_link`, `operation_template`,
+`operation_template_step`, независимо от порядка ключей в теле, чтобы
 ссылки внутри одного батча разрешались.
 
 #### Scenario: Новая валюта и кошелёк в ней одним батчем
@@ -71,6 +76,10 @@
 
 #### Scenario: Новый долг одним батчем
 - **WHEN** батч несёт новые `counterparty`, `account`, `account_operating`, `account_debt` и `operation` на этот кошелёк
+- **THEN** батч применяется без ошибки внешнего ключа
+
+#### Scenario: Новый кошелёк и шаблон на него одним батчем
+- **WHEN** батч несёт новые `account`, `account_operating`, `operation_template` и `operation_template_step` со ссылкой на этот кошелёк
 - **THEN** батч применяется без ошибки внешнего ключа
 
 ### Requirement: Строка — upsert по uuid
