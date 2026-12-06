@@ -556,6 +556,16 @@ TEST(reader_of_shared_ledger_cannot_write_via_rest_or_push) {
                  .fields.at(0),
              std::string("1"));
 
+    // /sync/pull сообщает роль вызывающего: читатель — reader, владелец — owner.
+    auto pull_role = [&](const httplib::Headers& auth) {
+        auto res = client.Get("/sync/pull?reference_seq=0&limit=1000&ledger_seq=0", auth);
+        REQUIRE(res);
+        CHECK_EQ(res->status, 200);
+        return json::parse(res->body).at("ledger").at("role").get<std::string>();
+    };
+    CHECK_EQ(pull_role(reader_phone), std::string("reader"));
+    CHECK_EQ(pull_role(token(owner_sub, uuidgen::v4())), std::string("owner"));
+
     // Холостой push без строк — не запись, проходит.
     json idle = {{"batch_id", uuidgen::v4()}, {"changes", {{"operation", json::array()}}}};
     auto idle_res = client.Post("/sync/push", reader_phone, idle.dump(), "application/json");

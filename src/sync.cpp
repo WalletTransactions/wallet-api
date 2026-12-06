@@ -233,6 +233,10 @@ void handle_pull(AppState& state, const httplib::Request& req, httplib::Response
     // дожидаясь, пока старый курсор окажется дальше головы (reset).
     json ledger_out = stream_json(ledger_result);
     ledger_out["ledger_id"] = ctx->ledger_id;
+    // role — роль вызывающего в этом леджере (owner | member | reader): клиент
+    // прячет запись читателю и не шлёт ему push, не дожидаясь 403
+    // reader_cannot_write (android-wallet, change reader-read-only-mode).
+    ledger_out["role"] = ctx->role;
     // capabilities — в каждом ответе, не зависит от леджера, курсоров и роли:
     // клиент узнаёт о флаге приёма своих иконок до отправки (change
     // optional-icon-upload).

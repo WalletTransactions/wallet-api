@@ -302,10 +302,15 @@ claim `device_id` (см. README google-auth, "Детали устройства"
 
 ```json
 {
-  "ledger": {"next_seq": 42, "changes": {"account": [...], "operation": [...]}},
+  "ledger": {"ledger_id": "…", "role": "member", "next_seq": 42, "changes": {"account": [...], "operation": [...]}},
   "reference": {"next_seq": 7, "changes": {"currency": [...], "currency_pair_rate": [...]}}
 }
 ```
+
+`ledger.role` — роль вызывающего в этом леджере (`owner` | `member` | `reader`,
+из `ledger_member.role`), в каждом ответе. Клиент по ней прячет запись читателю
+и не шлёт ему push, не дожидаясь `403 reader_cannot_write` (android-wallet,
+change `reader-read-only-mode`).
 
 Два независимых курсора (см. `wallet-api/schema/README.md`, "Потоков два") —
 `ledger` несёт данные леджера (включая СВОИ, не общие копии
