@@ -427,11 +427,12 @@ paths:
                     type: object
                     properties:
                       ledger_id: {type: string, format: uuid, description: "Леджер потока — смена означает, что курсор надо начать с 0"}
+                      role: {type: string, enum: [owner, member, reader], description: "Роль вызывающего в этом леджере. reader не пишет: push с непустым changes — 403 reader_cannot_write. Клиент прячет запись и не шлёт push читателю"}
                       next_seq: {type: integer, format: int64}
                       reset: {type: boolean, description: "Поток отдан с нуля — курсор впереди головы или отстал от чистки (см. reset_reason)"}
                       reset_reason: {type: string, enum: [ahead, purged], description: "Только при reset: true. ahead — курсор дальше головы потока; purged — курсор меньше purged_seq, клиент перезагружает поток и удаляет у себя строки, не пришедшие при перезагрузке"}
                       changes: {$ref: "#/components/schemas/SyncPullChanges"}
-                    required: [ledger_id, next_seq, reset, changes]
+                    required: [ledger_id, role, next_seq, reset, changes]
                   reference:
                     type: object
                     properties:
