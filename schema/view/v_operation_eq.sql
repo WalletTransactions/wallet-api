@@ -23,6 +23,15 @@
 -- валюты с другой точностью.
 --
 -- Валюты эквивалента берутся видимые леджеру: общие плюс его собственные.
+--
+-- Курс = rate_on, но разобранный на две части (wallet-api#51): rate_route (как считать
+-- курс без прямого — явный маршрут, кросс через USD или никак) зависит только от
+-- (леджер, валюта операции, валюта эквивалента) и не принимает дату, поэтому стоит
+-- отдельным боковым соединением и кэшируется узлом Memoize — один раз на тройку в
+-- пределах запроса, а не на операцию (OFFSET 0 — не «лишнее»: он держит подзапрос
+-- отдельным узлом, и Memoize над голой функцией планировщик не строит); на дату считают rate_direct и rate_by_route.
+-- Приоритеты те же, что у rate_on: прямой курс (kind = 0), затем маршрут/USD (kind = 1, 2);
+-- нет строки rate_route — курса нет, на дату не считаем ничего.
 CREATE VIEW v_operation_eq AS
 SELECT o.ledger_id,
        o.uuid,
@@ -47,7 +56,18 @@ SELECT o.ledger_id,
          WHERE c.deleted_at IS NULL
            AND (c.ledger_id IS NULL OR c.ledger_id = o.ledger_id)
        ) tc
+  LEFT JOIN LATERAL (SELECT rt.kind, rt.usd, rt.pairs, rt.revs, rt.flip
+                       FROM rate_route(o.ledger_id, o.currency_uuid, tc.uuid) rt
+                     OFFSET 0) k ON true
   LEFT JOIN LATERAL (
         SELECT rr."date", rr.rate
-          FROM rate_on(o.ledger_id, o.currency_uuid, tc.uuid, o."date"::date) rr
+          FROM (SELECT d."date", d.rate
+                  FROM rate_direct(o.ledger_id, o.currency_uuid, tc.uuid, o."date"::date) d
+                 WHERE k.kind = 0
+                UNION ALL
+                SELECT b.rate_date, b.rate
+                  FROM rate_by_route(o.ledger_id, o.currency_uuid, tc.uuid, o."date"::date,
+                                     k.kind, k.usd, k.pairs, k.revs, k.flip) b
+                 WHERE k.kind IS NOT NULL
+                LIMIT 1) rr
        ) r ON true;
