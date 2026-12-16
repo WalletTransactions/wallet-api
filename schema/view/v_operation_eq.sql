@@ -32,6 +32,11 @@
 -- отдельным узлом, и Memoize над голой функцией планировщик не строит); на дату считают rate_direct и rate_by_route.
 -- Приоритеты те же, что у rate_on: прямой курс (kind = 0), затем маршрут/USD (kind = 1, 2);
 -- нет строки rate_route — курса нет, на дату не считаем ничего.
+--
+-- Валюта операции = валюта эквивалента: курс тождественный, (2000-01-01, 1) — ровно то, что
+-- возвращает тождественная ветка rate_direct, но без вызова функции: она читает
+-- v_currency_conversion на каждую операцию (≈ 1.5 мс на Raspberry Pi 1, wallet-api#71).
+-- Первая ветка UNION ALL: LIMIT 1 останавливается на ней, остальные не выполняются.
 CREATE VIEW v_operation_eq AS
 SELECT o.ledger_id,
        o.uuid,
@@ -61,7 +66,10 @@ SELECT o.ledger_id,
                      OFFSET 0) k ON true
   LEFT JOIN LATERAL (
         SELECT rr."date", rr.rate
-          FROM (SELECT d."date", d.rate
+          FROM (SELECT DATE '2000-01-01' AS "date", 1::numeric AS rate
+                 WHERE o.currency_uuid = tc.uuid
+                UNION ALL
+                SELECT d."date", d.rate
                   FROM rate_direct(o.ledger_id, o.currency_uuid, tc.uuid, o."date"::date) d
                  WHERE k.kind = 0
                 UNION ALL
