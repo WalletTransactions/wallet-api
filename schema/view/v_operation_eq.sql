@@ -37,6 +37,17 @@
 -- возвращает тождественная ветка rate_direct, но без вызова функции: она читает
 -- v_currency_conversion на каждую операцию (≈ 1.5 мс на Raspberry Pi 1, wallet-api#71).
 -- Первая ветка UNION ALL: LIMIT 1 останавливается на ней, остальные не выполняются.
+--
+-- Прямой курс (kind = 0) считается здесь же, без вызова rate_direct (wallet-api#74): функция читает
+-- v_currency_conversion на каждую операцию (≈ 2.4 мс на Raspberry Pi 1 на 1399 операций в других валютах).
+-- Правила те же, что у rate_direct без тождественной ветки (она выше): прямая пара (из, в) и обратная (в, из) живые
+-- и видимые леджеру; по каждой ОДИН последний курс не позже даты по индексу ix_currency_pair_rate_lookup
+-- (LATERAL … LIMIT 1), затем лучший: дата DESC, при равной дате курс леджера поверх общего; у обратной пары 1/rate;
+-- удалённые пары, курсы и валюта операции не берутся. Курс виден леджеру, если он общий или леджера (пары выше
+-- уже отфильтрованы по леджеру, поэтому прежние два условия rate_direct сводятся к одному). Сами пары зависят только от (леджер, из, в), поэтому
+-- ищутся отдельным боковым соединением dp (OFFSET 0 — как у rate_route: Memoize считает его один раз на тройку,
+-- а не на операцию); на операцию остаётся один заход по индексу курсов на найденную пару.
+-- rate_direct остаётся для rate_by_route и rate_route.
 CREATE VIEW v_operation_eq AS
 SELECT o.ledger_id,
        o.uuid,
@@ -64,13 +75,45 @@ SELECT o.ledger_id,
   LEFT JOIN LATERAL (SELECT rt.kind, rt.usd, rt.pairs, rt.revs, rt.flip
                        FROM rate_route(o.ledger_id, o.currency_uuid, tc.uuid) rt
                      OFFSET 0) k ON true
+  LEFT JOIN LATERAL (SELECT array_agg(q.uuid) AS pairs, array_agg(q.ledger_id) AS pair_ledgers,
+                            array_agg(q.is_reverse) AS revs
+                       FROM (SELECT cp.uuid, cp.ledger_id, false AS is_reverse
+                               FROM currency_pair cp
+                              WHERE cp.base_currency_uuid = o.currency_uuid
+                                AND cp.quote_currency_uuid = tc.uuid
+                                AND cp.deleted_at IS NULL
+                                AND (cp.ledger_id IS NULL OR cp.ledger_id = o.ledger_id)
+                             UNION ALL
+                             SELECT cp.uuid, cp.ledger_id, true
+                               FROM currency_pair cp
+                              WHERE cp.base_currency_uuid = tc.uuid
+                                AND cp.quote_currency_uuid = o.currency_uuid
+                                AND cp.deleted_at IS NULL
+                                AND (cp.ledger_id IS NULL OR cp.ledger_id = o.ledger_id)) q
+                      WHERE EXISTS (SELECT 1 FROM currency c
+                                     WHERE c.uuid = o.currency_uuid AND c.deleted_at IS NULL)
+                     OFFSET 0) dp ON true
   LEFT JOIN LATERAL (
         SELECT rr."date", rr.rate
           FROM (SELECT DATE '2000-01-01' AS "date", 1::numeric AS rate
                  WHERE o.currency_uuid = tc.uuid
                 UNION ALL
                 SELECT d."date", d.rate
-                  FROM rate_direct(o.ledger_id, o.currency_uuid, tc.uuid, o."date"::date) d
+                  FROM (SELECT r.d AS "date",
+                               CASE WHEN p.is_reverse THEN 1.0 / r.rate ELSE r.rate END AS rate
+                          FROM unnest(dp.pairs, dp.pair_ledgers, dp.revs) AS p(uuid, ledger_id, is_reverse)
+                         CROSS JOIN LATERAL (
+                                SELECT rr."date" AS d, rr.rate,
+                                       (COALESCE(rr.ledger_id, p.ledger_id) IS NULL) AS is_ref
+                                  FROM currency_pair_rate rr
+                                 WHERE rr.currency_pair_uuid = p.uuid
+                                   AND rr.deleted_at IS NULL
+                                   AND (rr.ledger_id IS NULL OR rr.ledger_id = o.ledger_id)
+                                   AND rr."date" <= o."date"::date
+                                 ORDER BY rr."date" DESC, (COALESCE(rr.ledger_id, p.ledger_id) IS NULL)
+                                 LIMIT 1) r
+                         ORDER BY r.d DESC, r.is_ref
+                         LIMIT 1) d
                  WHERE k.kind = 0
                 UNION ALL
                 SELECT b.rate_date, b.rate
