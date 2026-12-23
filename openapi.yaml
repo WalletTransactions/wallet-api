@@ -276,6 +276,11 @@ paths:
             `account.category_kind` вне 0–2,
             `account_asset.asset_type` вне 1–3 — нарушение CHECK) — тоже
             `invalid_row`, `detail` называет ограничение.
+            Тело с вложенностью `{}`/`[]` глубже 64 уровней отвергается как
+            некорректный JSON ещё до разбора (защита от переполнения стека,
+            issue #78); строка-сумма (`operation_template.total_amount`,
+            `operation_template_step.amount_value`) длиннее 64 символов —
+            `invalid_row`.
             Транзакция батча в этом случае уже откачена целиком, как и при `409`.
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}

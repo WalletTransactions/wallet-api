@@ -23,6 +23,7 @@ add_executable(wallet_api_tests
     test_sync_repo.cpp
     test_access.cpp
     test_sync.cpp
+    test_json_limits.cpp
     test_currencies.cpp
     test_reference_icons.cpp
     test_icon_upload.cpp

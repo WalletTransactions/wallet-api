@@ -1,6 +1,7 @@
 #include "sync_repo.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <optional>
 #include <regex>
 
@@ -159,6 +160,17 @@ bool is_iso_date(const std::string& s) {
 
 // Десятичная запись числа строкой ("1500.00", "50"): без экспоненты и пробелов.
 bool is_decimal_string(const std::string& s) {
+    // Длину режем ДО std::regex: шаблон ниже содержит неограниченный `[0-9]+`,
+    // а libstdc++ исполняет std::regex рекурсивно — строка в десятки тысяч
+    // цифр переполняет стек процесса (issue #78, DoS любым аутентифицированным
+    // пользователем). Реальная сумма — единицы-десятки символов; значение
+    // длиннее kMaxDecimalLen невалидно по сути, и отвергнуть его как
+    // InvalidRow (см. вызов в build_upsert) безопаснее, чем скормить regex.
+    // Прочие валидаторы формата (is_uuid/is_iso_date/is_local_timestamp)
+    // используют счётные кванторы {n} — длина совпадения фиксирована, этой
+    // защиты им не нужно.
+    constexpr std::size_t kMaxDecimalLen = 64;
+    if (s.size() > kMaxDecimalLen) return false;
     static const std::regex kDecimal("^-?[0-9]+(\\.[0-9]+)?$");
     return std::regex_match(s, kDecimal);
 }
