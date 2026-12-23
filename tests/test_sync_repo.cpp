@@ -1043,3 +1043,54 @@ TEST(purge_keeps_account_tombstone_referenced_by_template_step) {
     REQUIRE(tpl != stmts.end());
     CHECK(sql_has(tpl->sql, "FROM operation_template_step c"));
 }
+
+// --- Предел длины десятичной строки против переполнения стека (issue #78) ---
+
+TEST(build_upsert_rejects_overlong_decimal) {
+    // Строка-сумма в тысячи цифр раньше доходила до std::regex в
+    // is_decimal_string и переполняла стек процесса (DoS любым
+    // аутентифицированным пользователем). Теперь длина режется ДО regex —
+    // значение штатно отвергается как InvalidRow (→ 400 invalid_row).
+    const TableSpec* spec = find(push_tables(), "operation_template_step");
+    REQUIRE(spec != nullptr);
+    nlohmann::json row = {
+        {"uuid", "11111111-1111-1111-1111-111111111111"},
+        {"template_uuid", "22222222-2222-2222-2222-222222222222"},
+        {"num", 1},
+        {"acc_fr_uuid", "33333333-3333-3333-3333-333333333333"},
+        {"acc_to_uuid", "44444444-4444-4444-4444-444444444444"},
+        {"amount_mode", 0},
+        {"amount_value", std::string(5000, '9')},
+        {"comment", ""},
+    };
+    bool invalid_row = false;
+    try {
+        (void)sync_repo::build_upsert(*spec, "led", "dev", 1, row);
+    } catch (const sync_repo::InvalidRow&) {
+        invalid_row = true;
+    }
+    CHECK(invalid_row);
+}
+
+TEST(build_upsert_accepts_normal_decimal) {
+    // Обычная сумма тем же путём проходит — предел длины ничего живого не рубит.
+    const TableSpec* spec = find(push_tables(), "operation_template_step");
+    REQUIRE(spec != nullptr);
+    nlohmann::json row = {
+        {"uuid", "11111111-1111-1111-1111-111111111111"},
+        {"template_uuid", "22222222-2222-2222-2222-222222222222"},
+        {"num", 1},
+        {"acc_fr_uuid", "33333333-3333-3333-3333-333333333333"},
+        {"acc_to_uuid", "44444444-4444-4444-4444-444444444444"},
+        {"amount_mode", 0},
+        {"amount_value", "1500.00"},
+        {"comment", ""},
+    };
+    bool invalid_row = false;
+    try {
+        (void)sync_repo::build_upsert(*spec, "led", "dev", 1, row);
+    } catch (const sync_repo::InvalidRow&) {
+        invalid_row = true;
+    }
+    CHECK(!invalid_row);
+}

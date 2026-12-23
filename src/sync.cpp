@@ -6,6 +6,7 @@
 
 #include "currencies_repo.hpp"
 #include "icon_upload.hpp"
+#include "json_limits.hpp"
 #include "ledger_write_guard.hpp"
 #include "nlohmann/json.hpp"
 #include "provisioning.hpp"
@@ -55,6 +56,17 @@ std::optional<Context> authenticate_and_provision(AppState& state, const httplib
     // веб отличил этот случай и повторил запрос один раз через /auth/refresh.
     if (user->device_id.empty()) {
         json_error(res, 403, "device_required");
+        return std::nullopt;
+    }
+
+    // Тело глубже предела (json_limits) — 400 ДО любого json::parse: копия
+    // поддерева changes, dump() и даже ДЕСТРУКТОР json-значения рекурсивны и
+    // переполнили бы стек на глубоко вложенном теле (issue #78; nlohmann сам
+    // разбор ведёт итеративно, поэтому parse не спасает). Проверка в общем
+    // прологе закрывает и push, и pull (ниже пролог разбирает тело ради
+    // device_name) и стоит до провижининга — на отвергаемом теле не ходим в БД.
+    if (!json_limits::within_depth(req.body)) {
+        json_error(res, 400, "invalid JSON body (too deeply nested)");
         return std::nullopt;
     }
 
