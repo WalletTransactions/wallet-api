@@ -410,8 +410,8 @@ paths:
           description: "Леджер, к которому относится `ledger_seq` (последний `ledger.ledger_id` из ответа). Не совпал с текущим леджером — подтверждение потока ledger не записывается. Не передан — записывается (старые клиенты)"
         - name: limit
           in: query
-          schema: {type: integer, default: 500}
-          description: "Сколько строк добирать за страницу (страница может выйти больше — см. описание выше)"
+          schema: {type: integer, default: 500, minimum: 1, maximum: 1000}
+          description: "Сколько строк добирать за страницу; вне 1..1000 — ближайшая граница (страница может выйти больше — см. описание выше)"
       responses:
         "401":
           description: Не аутентифицирован
@@ -495,6 +495,12 @@ paths:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "403":
           description: "`error`: `icon_upload_disabled` — приём своих иконок выключен (`capabilities.icon_upload` = false), вызывающий не администратор"
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/Error"}}
+        "429":
+          description: "`error`: `blob_quota_exceeded` — за сутки не больше 500 новых содержимых и 100 МиБ на пользователя (повтор уже загруженного и администратор не считаются)"
+          headers:
+            Retry-After: {schema: {type: integer}, description: "Через сколько секунд квота обновится"}
           content:
             application/json: {schema: {$ref: "#/components/schemas/Error"}}
         "200":

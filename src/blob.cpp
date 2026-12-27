@@ -56,10 +56,29 @@ void handle_upload(AppState& state, const httplib::Request& req, httplib::Respon
         hex::encode(std::string(reinterpret_cast<const char*>(digest.data()), digest.size()));
     std::string body_hex = hex::encode(req.body);
 
-    state.db_pool->acquire()->exec(
-        "INSERT INTO blob (sha256, bytes) VALUES (decode($1,'hex'), decode($2,'hex')) "
-        "ON CONFLICT (sha256) DO NOTHING",
-        {sha256_hex, body_hex});
+    // Общие иконки грузит администратор — его квота не касается.
+    const bool limited = user->role != "admin";
+    if (limited) {
+        if (long retry_after = state.blob_quota.reserve(user->user_id, req.body.size()); retry_after > 0) {
+            applog::warn("blob quota exceeded", {{"event", blob_quota::kExceededError}});
+            res.set_header("Retry-After", std::to_string(retry_after));
+            json_error(res, 429, blob_quota::kExceededError);
+            return;
+        }
+    }
+    bool stored = false;
+    try {
+        stored = !state.db_pool->acquire()
+                      ->exec("INSERT INTO blob (sha256, bytes) VALUES (decode($1,'hex'), decode($2,'hex')) "
+                             "ON CONFLICT (sha256) DO NOTHING RETURNING 1",
+                             {sha256_hex, body_hex})
+                      .rows.empty();
+    } catch (...) {
+        if (limited) state.blob_quota.refund(user->user_id, req.body.size());
+        throw;
+    }
+    // Такое содержимое уже было — места не заняло, квоту не тратит.
+    if (limited && !stored) state.blob_quota.refund(user->user_id, req.body.size());
 
     res.set_content(json{{"sha256", sha256_hex}}.dump(), kJsonContentType);
 }

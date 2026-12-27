@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 
+#include "blob_quota.hpp"
 #include "db.hpp"
 #include "util/jwks.hpp"
 
@@ -42,4 +43,7 @@ struct AppState {
     // POST /sync/blobs, строки `icon` в push отбрасываются (icons_rejected);
     // админу не мешает. Клиент видит значение в pull: capabilities.icon_upload.
     bool ledger_icon_upload = false;
+
+    // Суточный предел новых blob'ов на пользователя (blob_quota.hpp).
+    blob_quota::Quota blob_quota;
 };

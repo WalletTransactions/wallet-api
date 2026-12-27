@@ -207,7 +207,7 @@ void handle_pull(AppState& state, const httplib::Request& req, httplib::Response
     // предполагать, что вся история влезет в один ответ (см. README
     // wallet-api/schema, "Курсор и страницы" — страница может выйти БОЛЬШЕ
     // limit, если не разрезать группу с одинаковым seq, но не меньше).
-    int limit = static_cast<int>(param_or(req, "limit", 500));
+    int limit = clamp_pull_limit(param_or(req, "limit", 500));
 
     // Курсор от чужого леджера (ledger_id запроса не совпал) — не продолжение
     // загрузки этого потока, отметка начала загрузки к нему не относится.

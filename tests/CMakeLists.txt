@@ -26,6 +26,7 @@ add_executable(wallet_api_tests
     test_body_log.cpp
     test_jwks.cpp
     test_sync.cpp
+    test_sync_limits.cpp
     test_json_limits.cpp
     test_currencies.cpp
     test_reference_icons.cpp
@@ -39,6 +40,7 @@ add_executable(wallet_api_tests
     ${WALLET_COMMON_DIR}/util/hex.cpp
     ${CMAKE_SOURCE_DIR}/src/session.cpp
     ${CMAKE_SOURCE_DIR}/src/sync.cpp
+    ${CMAKE_SOURCE_DIR}/src/blob.cpp
     ${CMAKE_SOURCE_DIR}/src/provisioning.cpp
     ${WALLET_COMMON_DIR}/util/uuid.cpp
     ${CMAKE_SOURCE_DIR}/src/access.cpp
