@@ -9,6 +9,7 @@
 #include <string>
 
 #include "blob_quota.hpp"
+#include "claim_reset.hpp"
 #include "db.hpp"
 #include "util/jwks.hpp"
 
@@ -46,4 +47,7 @@ struct AppState {
 
     // Суточный предел новых blob'ов на пользователя (blob_quota.hpp).
     blob_quota::Quota blob_quota;
+
+    // Уже обработанные захваты аккаунтов через Google (claim_reset.hpp).
+    claim_reset::Seen claims_seen;
 };

@@ -20,7 +20,8 @@ CREATE TABLE app_user (
     id          uuid PRIMARY KEY,
     email       text,
     created_at  timestamptz NOT NULL DEFAULT now(),
-    disabled_at timestamptz
+    disabled_at timestamptz,
+    claimed_at  timestamptz
 );
 
 COMMENT ON TABLE app_user IS
@@ -33,3 +34,5 @@ COMMENT ON COLUMN app_user.created_at IS
     'Момент первого появления пользователя в этой базе (первый вызов provisioning::ensure_identity).';
 COMMENT ON COLUMN app_user.disabled_at IS
     'Мягкая блокировка входа — зарезервировано, сейчас ничего его не выставляет (саму блокировку входа делает google-auth).';
+COMMENT ON COLUMN app_user.claimed_at IS
+    'Claim "claimed_at" последнего обработанного захвата аккаунта через Google (google-auth#37): розданный до него доступ к леджеру снят. NULL — захвата не было.';

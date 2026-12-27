@@ -82,11 +82,13 @@ add_executable(wallet_api_integration_tests
     test_operation_templates_sync.cpp
     test_icon_upload.cpp
     test_user_settings.cpp
+    test_claim_reset.cpp
 
     ${CMAKE_SOURCE_DIR}/src/reference_icons_repo.cpp
     ${CMAKE_SOURCE_DIR}/src/reference_icons.cpp
     ${CMAKE_SOURCE_DIR}/src/session.cpp
     ${CMAKE_SOURCE_DIR}/src/access.cpp
+    ${CMAKE_SOURCE_DIR}/src/claim_reset.cpp
     ${WALLET_COMMON_DIR}/util/jwt.cpp
     ${WALLET_COMMON_DIR}/util/jwt_claims.cpp
     ${WALLET_COMMON_DIR}/util/jwks.cpp
