@@ -22,6 +22,7 @@ add_executable(wallet_api_tests
     test_session.cpp
     test_sync_repo.cpp
     test_access.cpp
+    test_route_coverage.cpp
     test_jwks.cpp
     test_sync.cpp
     test_json_limits.cpp
@@ -60,6 +61,7 @@ target_include_directories(wallet_api_tests PRIVATE
 )
 
 target_compile_definitions(wallet_api_tests PRIVATE
+    SERVICE_SRC_DIR="${CMAKE_SOURCE_DIR}/src"
     $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>
 )
 target_compile_options(wallet_api_tests PRIVATE
