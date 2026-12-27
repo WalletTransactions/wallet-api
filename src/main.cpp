@@ -24,6 +24,7 @@
 #include "access.hpp"
 #include "account_deletion.hpp"
 #include "app_state.hpp"
+#include "body_log.hpp"
 #include "blob.hpp"
 #include "currencies.hpp"
 #include "currency_pairs.hpp"
@@ -99,38 +100,6 @@ std::string strip_trailing_slash(std::string url) {
     return url;
 }
 
-// Не льём в лог мегабайтные тела целиком (blob — до 1 МиБ, см. blob.cpp;
-// отчёты тоже могут быть немаленькими) — обрезаем и явно отмечаем факт
-// обрезки в самой строке, а не молча теряем хвост незамеченным.
-//
-// Лимит — в СЫРЫХ байтах тела, а не в байтах итоговой строки лога. На
-// бинарных телах (тот же blob — WebP/JPEG и т.п.) непечатные байты при
-// JSON-экранировании (nlohmann::json) раздуваются до 6 символов (`\u00XX`)
-// каждый — при старом лимите 4096 байт одна строка лога могла разрастись до
-// ~24 КБ и не влезть в лимит длины строки у journald: conmon молча резал её
-// на куски (`CONTAINER_PARTIAL_MESSAGE:true` в journal), а fluent-bit
-// (строгий JSON-парсер app_json, см. infra/logging/parsers.conf) не мог
-// разобрать оборванный кусок и оставлял всю запись без "наших" полей
-// (level/service/trace_id/msg — см. фильтр parser в
-// infra/logging/fluent-bit.conf), только сырой "message". 1024 байт — с
-// запасом даже при полном 6-кратном раздутии.
-constexpr std::size_t kMaxLoggedBodyBytes = 1024;
-
-std::string truncate_body(const std::string& body) {
-    if (body.size() <= kMaxLoggedBodyBytes) return body;
-    return body.substr(0, kMaxLoggedBodyBytes) + "...(обрезано, всего " +
-           std::to_string(body.size()) + " байт)";
-}
-
-// Тело ответа для debug-лога. httplib сжимает res.body ДО вызова логгера
-// (CPPHTTPLIB_ZLIB_SUPPORT + Accept-Encoding клиента) — в лог шли байты
-// gzip, нечитаемые. Сжатое тело не пишем, только кодировку и размер.
-std::string loggable_response_body(const httplib::Response& res) {
-    std::string encoding = res.get_header_value("Content-Encoding");
-    if (!encoding.empty()) return "(сжато " + encoding + ", " + std::to_string(res.body.size()) + " байт)";
-    return truncate_body(res.body);
-}
-
 std::string default_log_dir() {
 #ifdef _WIN32
     return "logs";
@@ -165,6 +134,8 @@ int main() {
 
     std::string log_dir = env_or("LOG_DIR", default_log_dir());
     if (log_dir == "stdout" || log_dir == "-") log_dir.clear();
+    // Тела запросов/ответов в debug-логе — только для отладки (body_log.hpp).
+    const bool log_bodies = env_or("LOG_BODIES", "") == "1";
     applog::init(log_dir, "wallet-api");
 
     // build_info для /metrics (см. util/metrics.cpp) — один раз здесь, до
@@ -307,7 +278,7 @@ int main() {
     // всё ещё в thread_local, попадёт и в эту строку; clear_trace_id() —
     // последнее, что касается его на этом потоке, дальше он уйдёт в пул
     // httplib обслуживать чужой запрос (см. set_trace_id в log.hpp).
-    svr.set_logger([](const httplib::Request& req, const httplib::Response& res) {
+    svr.set_logger([log_bodies](const httplib::Request& req, const httplib::Response& res) {
         // Метрики — на ВСЕ запросы, включая /healthz и сам /metrics: в
         // отличие от access-лога ниже, кардинальность здесь уже ограничена
         // applog::current_route() (см. util/metrics.hpp), а знать RPS/
@@ -350,9 +321,7 @@ int main() {
         // строки отфильтровывают из постоянного мониторинга (jq/Loki), не
         // разбирая msg.
         applog::debug(req.method + " " + req.path,
-                      {{"event", "request_body"},
-                       {"request_body", truncate_body(req.body)},
-                       {"response_body", loggable_response_body(res)}});
+                      bodylog::details(req, res, log_bodies));
         applog::clear_request_context();
     });
 
