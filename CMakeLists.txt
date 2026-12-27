@@ -81,6 +81,7 @@ add_executable(wallet_api
     src/main.cpp
     src/session.cpp
     src/access.cpp
+    src/claim_reset.cpp
     src/db.cpp
     src/provisioning.cpp
     src/sync_repo.cpp

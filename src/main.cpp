@@ -26,6 +26,7 @@
 #include "app_state.hpp"
 #include "body_log.hpp"
 #include "blob.hpp"
+#include "claim_reset.hpp"
 #include "currencies.hpp"
 #include "currency_pairs.hpp"
 #include "currency_routes.hpp"
@@ -240,7 +241,11 @@ int main() {
     // хендлеров, одной точкой на все маршруты.
     svr.set_pre_routing_handler([&state](const httplib::Request& req, httplib::Response& res) {
         handle_pre_routing(req, res);
-        return authz::gate(req, res, *state.jwks);
+        if (authz::gate(req, res, *state.jwks) == httplib::Server::HandlerResponse::Handled) {
+            return httplib::Server::HandlerResponse::Handled;
+        }
+        // Аккаунт забрал владелец почты — снять доступ, розданный до него.
+        return claim_reset::gate(req, res, *state.jwks, *state.db_pool, state.claims_seen);
     });
     syncapi::register_routes(svr, state);
     blobapi::register_routes(svr, state);
